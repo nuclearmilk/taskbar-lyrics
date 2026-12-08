@@ -10,6 +10,7 @@ use std::time::Instant;
 /// Which backend provided the active playback state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MediaOrigin {
+    FoliaIpc,
     FoliaStage,
     Smtc { app_id: String },
 }
@@ -17,6 +18,7 @@ pub enum MediaOrigin {
 impl MediaOrigin {
     pub fn display_label(&self) -> String {
         match self {
+            Self::FoliaIpc => "Folia (直连模式)".to_string(),
             Self::FoliaStage => "Folia (Stage API)".to_string(),
             Self::Smtc { app_id } => format!("SMTC ({})", players::friendly_name(app_id)),
         }
@@ -24,7 +26,7 @@ impl MediaOrigin {
 
     pub fn is_known_music_player(&self) -> bool {
         match self {
-            Self::FoliaStage => true,
+            Self::FoliaIpc | Self::FoliaStage => true,
             Self::Smtc { app_id } => players::is_music_player(app_id),
         }
     }
@@ -69,6 +71,7 @@ impl MediaSnapshot {
             }
         }
         let origin_tag = match &self.origin {
+            MediaOrigin::FoliaIpc => "folia_ipc",
             MediaOrigin::FoliaStage => "folia",
             MediaOrigin::Smtc { app_id } => app_id.as_str(),
         };

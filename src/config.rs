@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::OnceLock;
+
+static CUSTOM_CONFIG_PATH: OnceLock<PathBuf> = OnceLock::new();
 
 /// Alignment preference on the Windows taskbar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -249,7 +252,14 @@ impl AppConfig {
             .join("TaskbarLyrics")
     }
 
+    pub fn set_custom_config_path(path: PathBuf) {
+        let _ = CUSTOM_CONFIG_PATH.set(path);
+    }
+
     pub fn config_path() -> PathBuf {
+        if let Some(custom) = CUSTOM_CONFIG_PATH.get() {
+            return custom.clone();
+        }
         Self::config_dir().join("config.json")
     }
 
@@ -273,11 +283,12 @@ impl AppConfig {
     }
 
     pub fn save(&self) -> std::io::Result<()> {
-        let dir = Self::config_dir();
-        fs::create_dir_all(&dir)?;
+        let path = Self::config_path();
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
         let content = serde_json::to_string_pretty(self)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
-        let path = Self::config_path();
         let tmp = path.with_extension("json.tmp");
         fs::write(&tmp, content)?;
         fs::rename(tmp, path)?;

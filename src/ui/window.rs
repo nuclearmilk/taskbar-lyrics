@@ -23,7 +23,7 @@ use crate::ui::tray::{
     CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_CLICK_THROUGH, CMD_TOGGLE_COVER_CLICK_THROUGH,
     CMD_TOGGLE_FLOW_GRADIENT, CMD_TOGGLE_SHOW_IDLE, CMD_TOGGLE_TRANSLATION, WM_TRAY_CALLBACK,
 };
-use crate::ui::{RenderFrame, SharedState};
+use crate::ui::{RenderFrame, SharedState, UiControl};
 use std::cell::RefCell;
 use std::fs;
 use std::time::{Duration, Instant, SystemTime};
@@ -71,6 +71,8 @@ struct WindowApp {
     shared: SharedState,
     cmd_tx: mpsc::UnboundedSender<PlayerCommand>,
     refresh_lyrics_tx: mpsc::UnboundedSender<()>,
+    ui_ctrl_rx: Option<mpsc::UnboundedReceiver<UiControl>>,
+    notify_ipc_config: bool,
     renderer: TaskbarRenderer,
     cover_renderer: StartCoverRenderer,
     tray: TrayIcon,
@@ -107,6 +109,8 @@ pub fn run_ui_loop(
     shared: SharedState,
     cmd_tx: mpsc::UnboundedSender<PlayerCommand>,
     refresh_lyrics_tx: mpsc::UnboundedSender<()>,
+    ui_ctrl_rx: Option<mpsc::UnboundedReceiver<UiControl>>,
+    notify_ipc_config: bool,
 ) -> windows::core::Result<()> {
     unsafe {
         // Initialize COM STA for Direct2D/DirectWrite/ShellExecuteW on the UI thread.
@@ -207,6 +211,8 @@ pub fn run_ui_loop(
             shared,
             cmd_tx,
             refresh_lyrics_tx,
+            ui_ctrl_rx,
+            notify_ipc_config,
             renderer,
             cover_renderer,
             tray,
@@ -356,6 +362,9 @@ impl WindowApp {
                 self.config = new_cfg;
                 self.apply_click_through();
                 self.apply_cover_click_through();
+                if self.notify_ipc_config {
+                    crate::ipc::emit_config_changed(&self.config);
+                }
                 info!("Hot-reloaded config.json");
             }
         }
@@ -368,7 +377,65 @@ impl WindowApp {
             self.config_mtime = fs::metadata(AppConfig::config_path())
                 .and_then(|m| m.modified())
                 .ok();
+            if self.notify_ipc_config {
+                crate::ipc::emit_config_changed(&self.config);
+            }
         }
+    }
+
+    /// Drain host IPC control commands (`ApplyConfigPatch`, `Shutdown`) on the UI thread.
+    /// Returns `true` if a shutdown was requested.
+    fn poll_ui_controls(&mut self) -> bool {
+        let mut patches: Vec<serde_json::Value> = Vec::new();
+        let mut shutdown = false;
+
+        if let Some(ref mut rx) = self.ui_ctrl_rx {
+            while let Ok(ctrl) = rx.try_recv() {
+                match ctrl {
+                    UiControl::ApplyConfigPatch(patch) => patches.push(patch),
+                    UiControl::Shutdown => {
+                        shutdown = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if shutdown {
+            self.set_visible(false);
+            self.set_cover_visible(false);
+            unsafe {
+                let _ = DestroyWindow(self.hwnd);
+                PostQuitMessage(0);
+            }
+            return true;
+        }
+
+        if !patches.is_empty() {
+            let mut changed = false;
+            for patch in patches {
+                match crate::ipc::apply_config_patch(&self.config, &patch) {
+                    Ok(next) => {
+                        self.config = next;
+                        changed = true;
+                    }
+                    Err(e) => {
+                        warn!("Rejected invalid IPC config patch: {e}");
+                    }
+                }
+            }
+            if changed {
+                self.apply_click_through();
+                self.apply_cover_click_through();
+                self.palette_target = None;
+                self.sec_palette_target = None;
+                self.last_cover_render_sig = None;
+                self.refresh_layout();
+                self.save_config();
+            }
+        }
+
+        false
     }
 
     fn show_osd(&mut self, msg: String) {
@@ -393,6 +460,10 @@ impl WindowApp {
     }
 
     fn render_tick(&mut self) {
+        if self.poll_ui_controls() {
+            return;
+        }
+
         let Some(layout) = self.layout else {
             self.set_visible(false);
             self.set_cover_visible(false);
@@ -611,7 +682,7 @@ impl WindowApp {
         }
 
         let raw_pos = st.clock.position_ms_at(now) as i64;
-        let effective_pos = (raw_pos + self.config.offset_ms).max(0) as u64;
+        let effective_pos = (raw_pos + self.config.offset_ms + st.host_offset_ms).max(0) as u64;
 
         if let Some(ref doc) = st.lyrics {
             if let Some(active) = doc.at(effective_pos) {

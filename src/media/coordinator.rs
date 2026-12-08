@@ -69,7 +69,7 @@ impl MediaCoordinator {
                             Some(MediaOrigin::Smtc { .. }) => {
                                 let _ = smtc_cmd_tx.send(cmd);
                             }
-                            None => {}
+                            Some(MediaOrigin::FoliaIpc) | None => {}
                         }
                     }
                 }
