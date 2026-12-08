@@ -1,6 +1,14 @@
 # Taskbar Lyrics (Rust)
 
-极简轻量的通用 **Windows 10 / Windows 11 任务栏歌词**，纯 Rust + 原生 Win32 / Direct2D / DirectWrite / WinRT 实现，单文件 ~2.6 MB 免安装运行。深度适配 [`nuclearmilk/folia-mod`](https://github.com/nuclearmilk/folia-mod)（Folia Stage API），同时通过 Windows SMTC 兼容网易云音乐、QQ 音乐、Spotify、Apple Music、foobar2000、Edge/Chrome 等几乎所有播放器。
+[![GitHub Release](https://img.shields.io/github/v/release/nuclearmilk/taskbar-lyrics?display_name=tag)](https://github.com/nuclearmilk/taskbar-lyrics/releases/latest)
+[![Build Release](https://github.com/nuclearmilk/taskbar-lyrics/actions/workflows/release.yml/badge.svg)](https://github.com/nuclearmilk/taskbar-lyrics/actions/workflows/release.yml)
+
+极简轻量的通用 **Windows 10 / Windows 11 任务栏歌词**，纯 Rust + 原生 Win32 / Direct2D / DirectWrite / WinRT 实现，单文件 ~2.6 MB 免安装运行。深度适配 [`nuclearmilk/folia-mod`](https://github.com/nuclearmilk/folia-mod)（支持 `--folia-ipc` 宿主直连管道与 Folia Stage API），同时通过 Windows SMTC 兼容网易云音乐、QQ 音乐、Spotify、Apple Music、foobar2000、Edge/Chrome 等几乎所有播放器。
+
+## 下载使用
+
+- **独立版下载**：前往 [GitHub Releases](https://github.com/nuclearmilk/taskbar-lyrics/releases/latest) 直接下载 `taskbar-lyrics.exe`（免安装双击即用）或 `taskbar-lyrics-*-win-x64.zip`。
+- **Folia 一体集成版**：[`nuclearmilk/folia-mod`](https://github.com/nuclearmilk/folia-mod/releases/latest) 的 Windows 安装包已内置本组件作为任务栏歌词引擎，安装后可在 `设置 → 桌面 → 任务栏歌词` 一键开启。
 
 ## 核心特性
 
@@ -16,8 +24,9 @@
    - 文字对齐支持 **居中（默认）/ 靠左 / 靠右**；
    - 任务栏位置支持 **自动避让 / 靠左 / 居中 / 靠右 / 自定义位置**，挂载模式支持 **悬浮贴附（推荐 Win10/11）** 与 **嵌入任务栏（经典 Win10）**；
    - 歌词条与封面分别独立控制鼠标穿透；支持空闲常驻/隐藏切换、全屏应用自动隐藏、Explorer 重启自动恢复、`config.json` 热重载与开机自启。
-4. **双源智能媒体采集 & 多源歌词引擎**
-   - **Folia Stage API 优先**：自动读取 `%APPDATA%\Folia\stage\connection.json` 连接 `WS /stage/player/ws`，支持毫秒级时钟、反向播控、网易云歌曲 ID 直连拉词，以及 **HiFi WASAPI 独占模式**；
+4. **三模式智能媒体采集 & 多源歌词引擎**
+   - **宿主直连 IPC 模式（`--folia-ipc`）**：作为 sidecar 由 [`nuclearmilk/folia-mod`](https://github.com/nuclearmilk/folia-mod) 直接启动，通过 stdin/stdout NDJSON 管道零延迟接收歌名、封面、逐字/双语歌词与播放进度，关闭主程序自动退出；
+   - **Folia Stage API 优先**：独立运行时自动读取 `%APPDATA%\Folia\stage\connection.json` 连接 `WS /stage/player/ws`，支持毫秒级时钟、反向播控、网易云歌曲 ID 直连拉词，以及 **HiFi WASAPI 独占模式**；
    - **Windows SMTC 通用回退**：内置 Folia / 网易云 / QQ / Spotify / Apple Music / 落雪等白名单，支持 `InfLink-rs` 双会话自动优选带进度会话；
    - 支持 **网易云 YRC 逐字**、**Enhanced LRC**、**标准 LRC** 与双语翻译对齐，多源聚合（网易云 + LRCLIB）+ 本地磁盘缓存。
 

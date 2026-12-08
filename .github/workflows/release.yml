@@ -1,0 +1,168 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.1.0). Leave empty to derive v<Cargo.toml version>.'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build & Publish Windows x64
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Resolve release metadata
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          $cargoToml = Get-Content -Raw -Encoding UTF8 "Cargo.toml"
+          if ($cargoToml -notmatch '(?ms)^\[package\].*?^version\s*=\s*"([^"]+)"') {
+            throw "Unable to parse package version from Cargo.toml"
+          }
+          $pkgVersion = $Matches[1]
+
+          if ($env:EVENT_NAME -eq 'push' -and $env:REF_NAME) {
+            $tag = $env:REF_NAME.Trim()
+          } elseif (-not [string]::IsNullOrWhiteSpace($env:INPUT_TAG)) {
+            $tag = $env:INPUT_TAG.Trim()
+          } else {
+            $tag = "v$pkgVersion"
+          }
+
+          $version = $tag -replace '^v', ''
+          Write-Host "Resolved release tag: $tag (package version: $pkgVersion)"
+
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "pkg_version=$pkgVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Run unit tests
+        run: cargo test --locked --verbose
+
+      - name: Build Windows x64 release binary
+        run: cargo build --release --locked
+
+      - name: Package release assets
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          $exePath = "target\release\taskbar-lyrics.exe"
+          if (-not (Test-Path $exePath)) {
+            throw "Release binary not found at $exePath"
+          }
+
+          New-Item -ItemType Directory -Force -Path "release-assets", "release-bundle" | Out-Null
+
+          $standaloneExe = "release-assets\taskbar-lyrics.exe"
+          $zipName = "taskbar-lyrics-$($env:TAG)-win-x64.zip"
+          $zipPath = "release-assets\$zipName"
+
+          Copy-Item -Path $exePath -Destination $standaloneExe -Force
+          Copy-Item -Path $exePath -Destination "release-bundle\taskbar-lyrics.exe" -Force
+          if (Test-Path "README.md") {
+            Copy-Item -Path "README.md" -Destination "release-bundle\README.md" -Force
+          }
+          if (Test-Path "LICENSE") {
+            Copy-Item -Path "LICENSE" -Destination "release-bundle\LICENSE" -Force
+          }
+
+          Compress-Archive -Path "release-bundle\*" -DestinationPath $zipPath -Force
+
+          $hashLines = @(
+            $standaloneExe,
+            $zipPath
+          ) | ForEach-Object {
+            $hash = (Get-FileHash -Path $_ -Algorithm SHA256).Hash.ToLowerInvariant()
+            $fileName = Split-Path -Path $_ -Leaf
+            "$hash  $fileName"
+          }
+          [System.IO.File]::WriteAllText(
+            (Join-Path (Get-Location) "release-assets\SHA256SUMS.txt"),
+            ($hashLines -join "`n") + "`n",
+            (New-Object System.Text.UTF8Encoding($false))
+          )
+
+          $notesTemplate = Get-Content -Raw -Encoding UTF8 ".github\release-notes.md"
+          $notesBody = $notesTemplate.
+            Replace("{{TAG}}", $env:TAG).
+            Replace("{{REPO}}", $env:REPO).
+            Replace("{{ZIP_NAME}}", $zipName)
+          [System.IO.File]::WriteAllText(
+            (Join-Path (Get-Location) "release-assets\release-notes.md"),
+            $notesBody,
+            (New-Object System.Text.UTF8Encoding($false))
+          )
+
+          Get-ChildItem "release-assets" | Format-Table Name, Length -AutoSize
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: taskbar-lyrics-${{ steps.meta.outputs.tag }}-win-x64
+          path: release-assets/*
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          $tag = $env:TAG
+          $zipPath = "release-assets\taskbar-lyrics-$tag-win-x64.zip"
+          $assets = @(
+            "release-assets\taskbar-lyrics.exe",
+            $zipPath,
+            "release-assets\SHA256SUMS.txt"
+          )
+
+          $releaseExists = $false
+          try {
+            gh release view $tag --json url | Out-Null
+            if ($LASTEXITCODE -eq 0) {
+              $releaseExists = $true
+            }
+          } catch {
+            $releaseExists = $false
+          }
+
+          if ($releaseExists) {
+            gh release upload $tag @assets --clobber
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            gh release edit $tag --title "Taskbar Lyrics $tag" --notes-file "release-assets\release-notes.md"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            gh release create $tag @assets `
+              --title "Taskbar Lyrics $tag" `
+              --notes-file "release-assets\release-notes.md" `
+              --target $env:TARGET_SHA
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
